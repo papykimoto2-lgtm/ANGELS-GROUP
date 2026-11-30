@@ -47,14 +47,36 @@
     for (var i = out.length - 1; i > 0; i--) { var j = alea(i + 1), t = out[i]; out[i] = out[j]; out[j] = t; }
     return out.join("");
   }
-  /* Vérifie le mot de passe d'un compte. Renvoie {ok, legacy}. legacy=true : ancien PIN accepté une dernière fois (création de mot de passe obligatoire). */
+  /* Vérifie le mot de passe d'un compte. Renvoie {ok, legacy}. legacy=true : ancien PIN accepté une dernière fois (création de mot de passe obligatoire).
+     - Un mot de passe saisi ou collé avec une espace au début ou à la fin (clavier du téléphone, copie depuis WhatsApp) est réessayé sans elle : même tolérance que l'application Vendeur.
+     - Si l'appareil n'offre pas WebCrypto (page ouverte en http, navigateur intégré ancien), on le dit au lieu d'annoncer « mot de passe incorrect ». */
   async function connecter(u, mdp) {
     if (!u) return { ok: false };
-    if (u.pwd) return { ok: await verifier(mdp, u.pwd), legacy: false };
+    var m = String(mdp == null ? "" : mdp), t = m.trim();
+    if (u.pwd) {
+      if (!subtle()) throw new Error("Cet appareil ne permet pas la connexion sécurisée : ouvrez l'application en https (adresse commençant par https://) avec un navigateur à jour.");
+      if (await verifier(m, u.pwd)) return { ok: true, legacy: false };
+      if (t && t !== m && await verifier(t, u.pwd)) return { ok: true, legacy: false };
+      return { ok: false, legacy: false };
+    }
     var f = ["h", "pin_h"].filter(function (k) { return typeof u[k] === "number"; })[0];
-    if (f && u[f] === legacy(u.id, String(mdp))) return { ok: true, legacy: true };
+    if (f && (u[f] === legacy(u.id, m) || (t && t !== m && u[f] === legacy(u.id, t)))) return { ok: true, legacy: true };
     return { ok: false };
   }
+  /* ---------- Poste relié au serveur ? ----------
+     Chaque poste garde ses comptes dans son navigateur et ne reçoit ceux des autres postes que s'il est relié au serveur (clé de synchronisation réglée dans le Hub).
+     Un poste non relié ne propose que l'administrateur par défaut : les autres utilisateurs n'y trouvent pas leur nom et croient ne pas pouvoir se connecter.
+     Même règle que sync-engine (conf) : démonstration locale = rien à relier ; sinon synchronisation active, clé saisie et adresse https. */
+  function posteRelie() {
+    try {
+      var lire = function (k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+      if (lire("angels_demo_local") || demoOn()) return true;
+      var u = lire("angels_supabase"), s = lire("angels_sync"), def = G.ANGELS_PASSERELLE || {}, url = (u && u.off) ? "" : (u && u.url) || def.url || "";
+      return !!(s && s.actif && s.cle && /^https:\/\//.test(url));
+    } catch (e) { return true; }   /* erreur imprévue : pas d'alerte à tort (un stockage illisible compte comme poste non relié : la synchronisation y est impossible aussi) */
+  }
+  var AVIS_NON_RELIE = "Ce poste n'est pas encore relié au serveur : seuls les comptes enregistrés sur cet appareil sont proposés. Si votre nom n'apparaît pas dans la liste, l'administrateur doit relier ce poste (Hub → Paramètres → Cloud / Supabase → Synchronisation entre postes).";
+  function avisPosteNonRelie() { return posteRelie() ? "" : '<div class="al warn sm" role="status" style="margin-top:10px">' + esc(AVIS_NON_RELIE) + "</div>"; }
   /* ---------- Journal de connexion ----------
      Une ligne par ouverture de session, échec, blocage, déconnexion ou accès à la gestion des comptes (Paramètres du hub), rangée dans l'état de l'application
      (G.connexions), donc enregistrée et synchronisée avec elle. Jamais de mot de passe ni de donnée secrète : la personne, l'application, l'événement, l'appareil.
@@ -197,5 +219,5 @@
     });
   }
 
-  G.ANGELS_AUTH = { IT: IT, MIN_DEF: MIN_DEF, creer: creer, verifier: verifier, valider: valider, force: force, generer: generer, connecter: connecter, trace: trace, appareil: appareil, appliquer: appliquer, legacy: legacy, ouvrirChangement: ouvrirChangement, afficherTemp: afficherTemp, fermer: fermer, DEMO_MDP: DEMO_MDP, DEMO: DEMO, demoOn: demoOn, adminProd: adminProd, demoUsers: demoUsers, purgerDemo: purgerDemo };
+  G.ANGELS_AUTH = { IT: IT, MIN_DEF: MIN_DEF, creer: creer, verifier: verifier, valider: valider, force: force, generer: generer, connecter: connecter, trace: trace, posteRelie: posteRelie, avisPosteNonRelie: avisPosteNonRelie, appareil: appareil, appliquer: appliquer, legacy: legacy, ouvrirChangement: ouvrirChangement, afficherTemp: afficherTemp, fermer: fermer, DEMO_MDP: DEMO_MDP, DEMO: DEMO, demoOn: demoOn, adminProd: adminProd, demoUsers: demoUsers, purgerDemo: purgerDemo };
 })(typeof window !== "undefined" ? window : globalThis);
