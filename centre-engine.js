@@ -283,7 +283,10 @@ function cenDirectExec(c,o){
  recale(c.hist);recale(l.hist);["affectee_at","accept_at","collecte_at","depart_at","fin_at"].forEach(k=>{if(l[k]&&new Date(l[k]).getTime()>=t0-1000)l[k]=quand});   /* seules les étapes saisies maintenant sont datées à la livraison réelle ; les horaires déjà réels sont conservés */
  S.fonds.forEach(f=>{if(f.livraison_id===l.id&&new Date(f.ts).getTime()>=t0-1000)f.ts=quand;if(f.livraison_id===l.id&&f.type==="encaissement")f.saisi_le=now()});   /* saisi_le : l'argent n'est détenu « au bureau » que depuis la saisie : le délai de reversement part de là, pas de la date réelle de livraison */
  l.circuit="direct";l.saisie_par=who();l.saisie_le=now();
- if(o.vers){l.versement_livreur_le=o.vers;S.fonds.forEach(f=>{if(f.livraison_id===l.id&&f.type==="encaissement")f.verse_le=o.vers})}   /* date à laquelle le livreur a remis l'argent au bureau : information de traçabilité, aucune écriture de caisse n'est créée (le reversement se fait par la caisse) */
+ if(o.vers){l.versement_livreur_le=o.vers;S.fonds.forEach(f=>{if(f.livraison_id===l.id&&f.type==="encaissement")f.verse_le=o.vers});
+  /* le livreur a remis l'argent au bureau à cette date : reversement enregistré (solde du livreur réduit à cette date) ; en espèces, l'entrée en caisse suit le circuit habituel (session ouverte, sinon mise en attente) et ne peut pas être antidatée */
+  if(o.resultat!=="echec"&&o.resultat!=="retour"){const mt=Math.min(Math.round(l.montant_encaisse||0),soldeLiv(lv.id));
+   if(mt>0){const fx=reverserLivreur(lv,mt,l.mode||"Espèces","","Circuit direct "+c.numero+" — versé le "+ymd(new Date(o.vers)));fx.ts=o.vers;fx.livraison_id=l.id;fx.commande_id=c.id;l.reversement_id=fx.id}}}
  if(o.bon)l.bon_papier=String(o.bon).slice(0,40);
  if(Array.isArray(o.articles)&&o.articles.length){l.articles_remis=o.articles;const manque=o.articles.filter(a=>a.remis<a.cmd);if(manque.length){c.obs=(c.obs?c.obs+" · ":"")+"Remis en partie : "+manque.map(a=>a.desig+" "+a.remis+"/"+a.cmd).join(", ")}}
  audit("Livraison directe (circuit direct)",c.numero+" — "+lv.nom+" — "+(o.resultat==="retour"?"retour réceptionné : "+(o.motif||""):o.resultat==="echec"?"échec : "+(o.motif||""):"livrée, encaissé "+fcfa(l.montant_encaisse||0))+(o.bon?" — bon papier "+o.bon:"")+(o.vers?" — versement livreur le "+ymd(new Date(o.vers)):""));
