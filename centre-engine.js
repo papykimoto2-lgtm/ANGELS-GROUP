@@ -249,6 +249,7 @@ function cenDirectExec(c,o){
  if(CL.on)return"Le circuit direct n'est pas disponible en mode serveur";
  const lv=liv(o.lid);if(!lv)return"Choisissez le livreur qui a livré";if(!CEN_ST_DIRECT.includes(c.statut))return"La commande doit être prête, affectée ou en cours";
  const t0=Date.now(),quand=o.quand||now();let l,msg="";
+ if(o.vers){const vd=new Date(o.vers);if(isNaN(vd))return"Date de versement invalide";if(vd.getTime()>t0+60000)return"La date de versement ne peut pas être dans le futur";if(ymd(vd)<ymd(new Date(quand)))return"Le versement du livreur ne peut pas précéder la livraison"}
  const qd=new Date(quand);if(isNaN(qd))return"Date de livraison invalide";if(qd.getTime()>t0+60000)return"La date de livraison ne peut pas être dans le futur";
  if(c.date&&qd<new Date(String(c.date).slice(0,10)+"T00:00:00"))return"La livraison ne peut pas précéder la date de la commande ("+String(c.date).slice(0,10)+")";
  if((S.clotures_j||[]).some(x=>x.jour===ymd(qd)))return"La journée du "+ymd(qd)+" est déjà clôturée : saisissez la livraison à une date ouverte";
@@ -281,9 +282,14 @@ function cenDirectExec(c,o){
  const recale=a=>{(a||[]).forEach(h=>{if(h.ts&&new Date(h.ts).getTime()>=t0-1000)h.ts=quand})};
  recale(c.hist);recale(l.hist);["affectee_at","accept_at","collecte_at","depart_at","fin_at"].forEach(k=>{if(l[k]&&new Date(l[k]).getTime()>=t0-1000)l[k]=quand});   /* seules les étapes saisies maintenant sont datées à la livraison réelle ; les horaires déjà réels sont conservés */
  S.fonds.forEach(f=>{if(f.livraison_id===l.id&&new Date(f.ts).getTime()>=t0-1000)f.ts=quand;if(f.livraison_id===l.id&&f.type==="encaissement")f.saisi_le=now()});   /* saisi_le : l'argent n'est détenu « au bureau » que depuis la saisie : le délai de reversement part de là, pas de la date réelle de livraison */
- l.circuit="direct";l.saisie_par=who();l.saisie_le=now();if(o.bon)l.bon_papier=String(o.bon).slice(0,40);
+ l.circuit="direct";l.saisie_par=who();l.saisie_le=now();
+ if(o.vers){l.versement_livreur_le=o.vers;S.fonds.forEach(f=>{if(f.livraison_id===l.id&&f.type==="encaissement")f.verse_le=o.vers});
+  /* le livreur a remis l'argent au bureau à cette date : reversement enregistré (solde du livreur réduit à cette date) ; en espèces, l'entrée en caisse suit le circuit habituel (session ouverte, sinon mise en attente) et ne peut pas être antidatée */
+  if(o.resultat!=="echec"&&o.resultat!=="retour"){const mt=Math.min(Math.round(l.montant_encaisse||0),soldeLiv(lv.id));
+   if(mt>0){const fx=reverserLivreur(lv,mt,l.mode||"Espèces","","Circuit direct "+c.numero+" — versé le "+ymd(new Date(o.vers)));fx.ts=o.vers;fx.livraison_id=l.id;fx.commande_id=c.id;l.reversement_id=fx.id}}}
+ if(o.bon)l.bon_papier=String(o.bon).slice(0,40);
  if(Array.isArray(o.articles)&&o.articles.length){l.articles_remis=o.articles;const manque=o.articles.filter(a=>a.remis<a.cmd);if(manque.length){c.obs=(c.obs?c.obs+" · ":"")+"Remis en partie : "+manque.map(a=>a.desig+" "+a.remis+"/"+a.cmd).join(", ")}}
- audit("Livraison directe (circuit direct)",c.numero+" — "+lv.nom+" — "+(o.resultat==="retour"?"retour réceptionné : "+(o.motif||""):o.resultat==="echec"?"échec : "+(o.motif||""):"livrée, encaissé "+fcfa(l.montant_encaisse||0))+(o.bon?" — bon papier "+o.bon:""));
+ audit("Livraison directe (circuit direct)",c.numero+" — "+lv.nom+" — "+(o.resultat==="retour"?"retour réceptionné : "+(o.motif||""):o.resultat==="echec"?"échec : "+(o.motif||""):"livrée, encaissé "+fcfa(l.montant_encaisse||0))+(o.bon?" — bon papier "+o.bon:"")+(o.vers?" — versement livreur le "+ymd(new Date(o.vers)):""));
  return""}
 function cenDirectModal(cid){
  if(!can("admin","superviseur"))return toast("Réservé à l'administrateur et au superviseur","err");
@@ -295,17 +301,19 @@ function cenDirectModal(cid){
   <div class="g3"><label>Reçu par<input name="rp_${c.id}" placeholder="Nom du client"></label><label>Réf. Mobile Money<input name="rf_${c.id}" placeholder="si Mobile Money"></label><label>Explication si écart / motif d'échec ou de retour<input name="ex_${c.id}" list="cen_mots"></label></div>
   <details><summary class="sm mu" style="cursor:pointer">👕 Articles remis (${c.lignes.length})</summary>${c.lignes.map((x,i)=>`<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><span style="flex:1">${esc(lname(x))}</span><span class="mu sm">commandé ${x.qte} · remis</span><input type="number" name="q_${c.id}_${i}" min="0" max="${x.qte}" value="${x.qte}" style="width:70px"></label>`).join("")}</details></div>`};
  modal("📝 Circuit direct — livraison validée par le centre",`<div class="pill">Pour les livraisons faites hors application (livreur sans réseau ou téléphone en panne) : le centre valide à la place du livreur, enregistre l'encaissement et les articles remis. Le livreur garde le circuit habituel s'il peut l'utiliser.</div>
- <div class="g3"><label>Livreur qui a livré<select name="lid" required>${opts([{v:"",t:"— choisir —"}].concat(lvs.map(l=>({v:l.id,t:l.nom}))),(activeLiv(cid)||{}).livreur_id||"")}</select></label><label>Date de la livraison<input type="date" name="quand" value="${dtl}" max="${dtl}" required></label><label>Bon papier n° (facultatif)<input name="bon" maxlength="40"></label></div>
+ <div class="g3"><label>Livreur qui a livré<select name="lid" required>${opts([{v:"",t:"— choisir —"}].concat(lvs.map(l=>({v:l.id,t:l.nom}))),(activeLiv(cid)||{}).livreur_id||"")}</select></label><label>Date de la livraison<input type="date" name="quand" value="${dtl}" max="${dtl}" required></label><label>Bon papier n° (facultatif)<input name="bon" maxlength="40"></label><label>Date de versement du livreur (facultatif)<input type="date" name="vers" max="${dtl}"></label></div>
  <datalist id="cen_mots">${mots.map(m=>`<option value="${esc(m)}">`).join("")}</datalist><label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="cd_tous" style="width:auto"> Voir aussi les commandes des autres livreurs et celles sans livreur</label><label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="cd_dates" style="width:auto"> Voir toutes les dates (sinon : commandes affectées ou passées à cette date)</label><div class="sm mu" id="cd_nb"></div>${L.map(row).join("")}`,
  {wide:true,label:"Valider les livraisons cochées",cls:"ok",onSubmit:d=>{
   if(!d.lid)return toast("Choisissez le livreur qui a livré","err"),false;
   const quand=d.quand===cxJour()?new Date().toISOString():new Date(d.quand+"T12:00:00").toISOString(),ids=L.filter(c=>d["ck_"+c.id]),R={ok:[],ko:[]};
   if(!ids.length)return toast("Cochez au moins une commande","err"),false;
+  if(d.vers&&(d.vers<d.quand||d.vers>cxJour()))return toast("La date de versement doit être comprise entre la date de livraison et aujourd'hui","err"),false;
+  const vers=d.vers?(d.vers===cxJour()?new Date().toISOString():new Date(d.vers+"T12:00:00").toISOString()):"";
   for(const c of ids){const att=soldeCmd(c),mt=+d["mt_"+c.id],res=d["rs_"+c.id],ex=String(d["ex_"+c.id]||"").trim();
    const art=c.lignes.map((x,i)=>({desig:lname(x),cmd:x.qte,remis:Math.max(0,Math.min(x.qte,+d["q_"+c.id+"_"+i]||0))}));
    if(res==="livree"){if(!String(d["rp_"+c.id]||"").trim()){R.ko.push(c.numero+" : indiquez qui a reçu");continue}if(mt!==att&&ex.length<3){R.ko.push(c.numero+" : écart de "+fcfa(mt-att)+", explication obligatoire");continue}}
    else if(ex.length<3){R.ko.push(c.numero+" : motif "+(res==="retour"?"de retour":"d'échec")+" obligatoire");continue}
-   const e=cenDirectExec(c,{lid:d.lid,quand,resultat:res,montant:mt,mode:d["md_"+c.id],ref:String(d["rf_"+c.id]||"").trim().toUpperCase(),recu_par:String(d["rp_"+c.id]||"").trim(),ecart_note:ex,motif:ex,obs:ex,bon:d.bon,articles:art});
+   const e=cenDirectExec(c,{lid:d.lid,quand,resultat:res,montant:mt,mode:d["md_"+c.id],ref:String(d["rf_"+c.id]||"").trim().toUpperCase(),recu_par:String(d["rp_"+c.id]||"").trim(),ecart_note:ex,motif:ex,obs:ex,bon:d.bon,vers,articles:art});
    e?R.ko.push(c.numero+" : "+e):R.ok.push(c.numero)}
   save();if(R.ko.length){toast(R.ok.length+" enregistrée(s) ; à revoir : "+R.ko.join(" | "),"err");render();return R.ok.length>0}
   toast(R.ok.length+" livraison(s) enregistrée(s) en circuit direct","ok");render()}});cenDirectFiltre(cid)}
